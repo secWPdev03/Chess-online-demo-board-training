@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        :root { --light: #f0d9b5; --dark: #b58863; --board-size: 85vw; --square-size: calc(var(--board-size) / 8); }
+        body { display: flex; flex-direction: column; align-items: center; font-family: sans-serif; padding-top: 10px; }
+        .controls { margin-bottom: 10px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+        .buttons { display: flex; gap: 10px; }
+        .piece-selector { display: flex; gap: 5px; margin-bottom: 5px; }
+        .selector-btn { cursor: pointer; font-size: 24px; padding: 5px; border: 1px solid #999; }
+        .board { display: grid; grid-template-columns: repeat(8, 1fr); width: var(--board-size); height: var(--board-size); border: 0.5vw solid #333; }
+        .square { width: var(--square-size); height: var(--square-size); display: flex; justify-content: center; align-items: center; font-size: calc(var(--square-size) * 0.6); cursor: pointer; position: relative; }
+        .light { background-color: var(--light); }
+        .dark { background-color: var(--dark); }
+        .selected { background-color: #fff44f !important; }
+        .indicator::before { content: ''; width: 30%; height: 30%; background: rgba(0,0,0,0.2); border-radius: 50%; position: absolute; pointer-events: none; }
+        .graveyard { display: flex; flex-wrap: wrap; width: var(--board-size); min-height: 50px; border: 2px dashed #999; margin: 10px; padding: 5px; background: #f9f9f9; }
+        .graveyard-piece { width: 40px; height: 40px; font-size: 30px; cursor: pointer; margin: 2px; text-align: center; border: 1px solid #ccc; }
+        button { padding: 10px 15px; cursor: pointer; font-size: 14px; }
+        .flipped { transform: rotate(180deg); }
+        .flipped .square { transform: rotate(180deg); }
+    </style>
+</head>
+<body>
+
+<div class="controls">
+    <div class="piece-selector">
+        <span>Add:</span>
+        <button class="selector-btn" onclick="setPlacing('♖')">♖</button>
+        <button class="selector-btn" onclick="setPlacing('♘')">♘</button>
+        <button class="selector-btn" onclick="setPlacing('♗')">♗</button>
+        <button class="selector-btn" onclick="setPlacing('♕')">♕</button>
+        <button class="selector-btn" onclick="setPlacing('♜')">♜</button>
+        <button class="selector-btn" onclick="setPlacing('♞')">♞</button>
+        <button class="selector-btn" onclick="setPlacing('♝')">♝</button>
+        <button class="selector-btn" onclick="setPlacing('♛')">♛</button>
+    </div>
+    <div class="buttons">
+        <button onclick="undo()">Undo</button>
+        <button onclick="resetBoard()">Reset</button>
+        <button onclick="clearBoard()">Clear</button>
+        <button onclick="flipBoard()">Flip</button>
+    </div>
+</div>
+
+<div class="board" id="board"></div>
+
+<h3>Park</h3>
+<div class="graveyard" id="graveyard"></div>
+
+<script>
+    let selectedCell = null;
+    let selectedPiece = null;
+    let placingPiece = null;
+    let lastClick = 0;
+    let isFlipped = false;
+    let history = [];
+
+    function saveState() {
+        const boardState = Array.from(document.querySelectorAll('.square')).map(sq => sq.textContent);
+        const graveyardState = document.getElementById('graveyard').innerHTML;
+        history.push({ board: boardState, graveyard: graveyardState });
+    }
+
+    function undo() {
+        if (history.length === 0) return;
+        const state = history.pop();
+        const squares = document.querySelectorAll('.square');
+        state.board.forEach((piece, i) => squares[i].textContent = piece);
+        document.getElementById('graveyard').innerHTML = state.graveyard;
+        clearState();
+    }
+
+    function setPlacing(p) { placingPiece = p; }
+
+    function flipBoard() {
+        isFlipped = !isFlipped;
+        document.getElementById('board').classList.toggle('flipped', isFlipped);
+    }
+
+    function handleBoardClick(square) {
+        let now = new Date().getTime();
+        
+        if (placingPiece) {
+            saveState();
+            square.textContent = placingPiece;
+            placingPiece = null;
+            return;
+        }
+
+        if (now - lastClick < 300) {
+            if (square.textContent) {
+                saveState();
+                addToGraveyard(square.textContent);
+                square.textContent = '';
+                clearState();
+            }
+            lastClick = 0; return;
+        }
+        lastClick = now;
+
+        if (selectedPiece) {
+            if (square === selectedCell) { clearState(); return; }
+            saveState();
+            if (square.textContent) addToGraveyard(square.textContent);
+            square.textContent = selectedPiece;
+            if (selectedCell) selectedCell.textContent = '';
+            
+            const row = parseInt(square.dataset.row);
+            if (selectedPiece === '♙' && row === 0) square.textContent = '♕';
+            if (selectedPiece === '♟' && row === 7) square.textContent = '♛';
+            
+            clearState();
+        } else if (square.textContent) {
+            selectedPiece = square.textContent;
+            selectedCell = square;
+            square.classList.add('selected');
+            showIndicators(parseInt(square.dataset.row), parseInt(square.dataset.col), selectedPiece);
+        }
+    }
+
+    function buildEmptyBoard() {
+        const board = document.getElementById('board');
+        board.innerHTML = '';
+        for (let i = 0; i < 64; i++) {
+            const square = document.createElement('div');
+            square.className = `square ${(Math.floor(i / 8) + (i % 8)) % 2 === 0 ? 'light' : 'dark'}`;
+            square.dataset.row = Math.floor(i / 8);
+            square.dataset.col = i % 8;
+            square.onclick = () => handleBoardClick(square);
+            board.appendChild(square);
+        }
+    }
+
+    function showIndicators(r, c, piece) {
+        const type = { '♜♖':'rook', '♞♘':'knight', '♝♗':'bishop', '♛♕':'queen', '♚♔':'king', '♟♙':'pawn' };
+        let foundType = '';
+        for(let key in type) if(key.includes(piece)) foundType = type[key];
+        const isWhite = '♙♖♘♗♕♔'.includes(piece);
+
+        document.querySelectorAll('.square').forEach(sq => {
+            let tr = parseInt(sq.dataset.row), tc = parseInt(sq.dataset.col);
+            let dr = tr - r, dc = tc - c;
+            let show = false;
+            switch (foundType) {
+                case 'rook': show = (dr === 0 || dc === 0) && (dr !== 0 || dc !== 0); break;
+                case 'bishop': show = Math.abs(dr) === Math.abs(dc) && dr !== 0; break;
+                case 'queen': show = (Math.abs(dr) === Math.abs(dc) || dr === 0 || dc === 0) && (dr !== 0 || dc !== 0); break;
+                case 'knight': show = (Math.abs(dr) === 2 && Math.abs(dc) === 1) || (Math.abs(dr) === 1 && Math.abs(dc) === 2); break;
+                case 'king': show = Math.abs(dr) <= 1 && Math.abs(dc) <= 1 && (dr !== 0 || dc !== 0); break;
+                case 'pawn':
+                    let dir = isWhite ? -1 : 1;
+                    if (tr === r + dir && tc === c && !sq.textContent) show = true;
+                    if (r === (isWhite ? 6 : 1) && tr === r + (2 * dir) && tc === c && !sq.textContent && !document.querySelector(`[data-row="${r + dir}"][data-col="${c}"]`).textContent) show = true;
+                    if (tr === r + dir && Math.abs(tc - c) === 1 && sq.textContent) show = true;
+                    break;
+            }
+            if (show) sq.classList.add('indicator');
+        });
+    }
+
+    function clearState() {
+        document.querySelectorAll('.square').forEach(sq => sq.classList.remove('indicator', 'selected'));
+        selectedPiece = null;
+        selectedCell = null;
+    }
+
+    function addToGraveyard(piece) {
+        const div = document.createElement('div');
+        div.className = 'graveyard-piece';
+        div.textContent = piece;
+        div.onclick = (e) => { 
+            e.stopPropagation(); 
+            saveState();
+            selectedPiece = piece; selectedCell = null; div.remove(); 
+        };
+        document.getElementById('graveyard').appendChild(div);
+    }
+
+    function resetBoard() {
+        saveState();
+        buildEmptyBoard();
+        const pieces = { 0: '♜♞♝♛♚♝♞♜', 1: '♟♟♟♟♟♟♟♟', 6: '♙♙♙♙♙♙♙♙', 7: '♖♘♗♕♔♗♘♖' };
+        document.querySelectorAll('.square').forEach((sq, i) => {
+            const row = Math.floor(i / 8);
+            if (pieces[row]) sq.textContent = pieces[row][i % 8];
+        });
+        document.getElementById('graveyard').innerHTML = '';
+        clearState();
+    }
+
+    function clearBoard() {
+        saveState();
+        document.querySelectorAll('.square').forEach(sq => { if (sq.textContent) { addToGraveyard(sq.textContent); sq.textContent = ''; }});
+        clearState();
+    }
+
+    resetBoard();
+    history = []; // Reset history after initial load
+</script>
+</body>
+</html>
+
+
+
+
