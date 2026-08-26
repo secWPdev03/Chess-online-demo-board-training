@@ -20,12 +20,24 @@
         button { padding: 10px 15px; cursor: pointer; font-size: 14px; }
         .flipped { transform: rotate(180deg); }
         .flipped .square { transform: rotate(180deg); }
-        #toast { position: fixed; bottom: 20px; background: #333; color: #fff; padding: 10px 20px; border-radius: 5px; display: none; font-size: 14px; }
+        #toast { position: fixed; bottom: 20px; background: #333; color: #fff; padding: 10px 20px; border-radius: 5px; display: none; font-size: 14px; z-index: 1000; }
+        .connection-panel { background: #eee; padding: 10px; border-radius: 5px; display: flex; gap: 10px; align-items: center; font-size: 14px; flex-wrap: wrap; justify-content: center; }
+        .connection-panel input { padding: 5px; font-size: 14px; width: 120px; }
     </style>
+    <!-- Include PeerJS from CDN -->
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
 
 <div class="controls">
+    <div class="connection-panel">
+        <span id="connection-status">Status: Offline</span>
+        <button onclick="hostSession()" style="background-color: #008CBA; color: white;">Host Live Game</button>
+        <span>Or Join:</span>
+        <input type="text" id="host-id-input" placeholder="Enter Host Code">
+        <button onclick="joinSession()" style="background-color: #555; color: white;">Join</button>
+    </div>
+
     <div class="piece-selector">
         <span>Add:</span>
         <button class="selector-btn" onclick="setPlacing('♖')">♖</button>
@@ -42,7 +54,6 @@
         <button onclick="resetBoard()">Reset</button>
         <button onclick="clearBoard()">Clear</button>
         <button onclick="flipBoard()">Flip</button>
-        <button onclick="shareSession()" style="background-color: #4CAF50; color: white; font-weight: bold;">Share Session</button>
     </div>
 </div>
 
@@ -51,7 +62,7 @@
 <h3>Park</h3>
 <div class="graveyard" id="graveyard"></div>
 
-<div id="toast">Link copied to clipboard!</div>
+<div id="toast">Notification</div>
 
 <script>
     let selectedCell = null;
@@ -60,6 +71,110 @@
     let lastClick = 0;
     let isFlipped = false;
     let history = [];
+
+    // --- PeerJS Networking Variables ---
+    let peer = null;
+    let conn = null;
+    let isHost = false;
+
+    function showToast(msg) {
+        const toast = document.getElementById('toast');
+        toast.textContent = msg;
+        toast.style.display = 'block';
+        setTimeout(() => { toast.style.display = 'none'; }, 3000);
+    }
+
+    function initPeer() {
+        if (peer) return;
+        peer = new Peer(); // Creates a random unique ID for this browser session
+
+        peer.on('open', (id) => {
+            console.log('My peer ID is: ' + id);
+        });
+
+        peer.on('connection', (connection) => {
+            // Someone is connecting to us (We are Host)
+            conn = connection;
+            isHost = true;
+            setupConnectionHandlers();
+            document.getElementById('connection-status').textContent = "Status: Connected (Hosting)";
+            showToast("Player connected!");
+            // Send current board state immediately to sync newcomer
+            broadcastState();
+        });
+    }
+
+    function hostSession() {
+        initPeer();
+        // Wait a split second for peer to get ID
+        setTimeout(() => {
+            if (peer.id) {
+                navigator.clipboard.writeText(peer.id).then(() => {
+                    document.getElementById('connection-status').textContent = `Status: Hosting (Code copied!)`;
+                    showToast("Host code copied to clipboard! Send it to your friend.");
+                });
+            } else {
+                showToast("Connecting to network, try clicking Host again in 2 seconds.");
+            }
+        }, 1000);
+    }
+
+    function joinSession() {
+        const hostId = document.getElementById('host-id-input').value.trim();
+        if (!hostId) {
+            alert("Please enter a valid host code.");
+            return;
+        }
+        initPeer();
+        setTimeout(() => {
+            conn = peer.connect(hostId);
+            isHost = false;
+            setupConnectionHandlers();
+            document.getElementById('connection-status').textContent = "Status: Connecting...";
+        }, 500);
+    }
+
+    function setupConnectionHandlers() {
+        conn.on('open', () => {
+            document.getElementById('connection-status').textContent = "Status: Connected Live!";
+            showToast("Successfully connected to live game!");
+        });
+
+        conn.on('data', (data) => {
+            // Received state update from the other player
+            applyRemoteState(data);
+        });
+
+        conn.on('close', () => {
+            document.getElementById('connection-status').textContent = "Status: Disconnected";
+            showToast("Connection closed.");
+        });
+    }
+
+    function broadcastState() {
+        if (!conn || conn.open === false) return;
+        const boardState = Array.from(document.querySelectorAll('.square')).map(sq => sq.textContent || '_');
+        const gyState = Array.from(document.querySelectorAll('.graveyard-piece')).map(el => el.textContent);
+        conn.send({ board: boardState, graveyard: gyState });
+    }
+
+    function applyRemoteState(data) {
+        // Apply state without triggering another broadcast loop
+        const squares = document.querySelectorAll('.square');
+        if (data.board && data.board.length === 64) {
+            data.board.forEach((piece, i) => {
+                squares[i].textContent = piece === '_' ? '' : piece;
+            });
+        }
+        const gy = document.getElementById('graveyard');
+        gy.innerHTML = '';
+        if (data.graveyard) {
+            data.graveyard.forEach(piece => appendToGraveyardDOM(piece, false));
+        }
+        clearState();
+    }
+
+    // --- Board Logic ---
 
     function saveState() {
         const boardState = Array.from(document.querySelectorAll('.square')).map(sq => sq.textContent);
@@ -75,8 +190,9 @@
         
         const gy = document.getElementById('graveyard');
         gy.innerHTML = '';
-        state.graveyard.forEach(piece => appendToGraveyardDOM(piece));
+        state.graveyard.forEach(piece => appendToGraveyardDOM(piece, false));
         clearState();
+        broadcastState();
     }
 
     function setPlacing(p) { placingPiece = p; }
@@ -93,7 +209,7 @@
             saveState();
             square.textContent = placingPiece;
             placingPiece = null;
-            updateUrlHash();
+            broadcastState();
             return;
         }
 
@@ -103,7 +219,7 @@
                 addToGraveyard(square.textContent);
                 square.textContent = '';
                 clearState();
-                updateUrlHash();
+                broadcastState();
             }
             lastClick = 0; return;
         }
@@ -117,7 +233,7 @@
             if (selectedCell) selectedCell.textContent = '';
             
             clearState();
-            updateUrlHash();
+            broadcastState();
         } else if (square.textContent) {
             selectedPiece = square.textContent;
             selectedCell = square;
@@ -154,7 +270,7 @@
                 case 'bishop': show = Math.abs(dr) === Math.abs(dc) && dr !== 0; break;
                 case 'queen': show = (Math.abs(dr) === Math.abs(dc) || dr === 0 || dc === 0) && (dr !== 0 || dc !== 0); break;
                 case 'knight': show = (Math.abs(dr) === 2 && Math.abs(dc) === 1) || (Math.abs(dr) === 1 && Math.abs(dc) === 2); break;
-                case 'king': show = Math.abs(dr) <= 1 && Math.abs(dc) <= 1 && (dr !== 0 || dr !== 0); break;
+                case 'king': show = Math.abs(dr) <= 1 && Math.abs(dc) <= 1 && (dr !== 0 || dc !== 0); break;
                 case 'pawn':
                     let dir = isWhite ? -1 : 1;
                     if (tr === r + dir && tc === c && !sq.textContent) show = true;
@@ -172,7 +288,7 @@
         selectedCell = null;
     }
 
-    function appendToGraveyardDOM(piece) {
+    function appendToGraveyardDOM(piece, shouldBroadcast = true) {
         const div = document.createElement('div');
         div.className = 'graveyard-piece';
         div.textContent = piece;
@@ -180,13 +296,13 @@
             e.stopPropagation(); 
             saveState();
             selectedPiece = piece; selectedCell = null; div.remove(); 
-            updateUrlHash();
+            if (shouldBroadcast) broadcastState();
         };
         document.getElementById('graveyard').appendChild(div);
     }
 
     function addToGraveyard(piece) {
-        appendToGraveyardDOM(piece);
+        appendToGraveyardDOM(piece, true);
     }
 
     function resetBoard() {
@@ -199,64 +315,19 @@
         });
         document.getElementById('graveyard').innerHTML = '';
         clearState();
-        updateUrlHash();
+        broadcastState();
     }
 
     function clearBoard() {
         saveState();
         document.querySelectorAll('.square').forEach(sq => { if (sq.textContent) { addToGraveyard(sq.textContent); sq.textContent = ''; }});
         clearState();
-        updateUrlHash();
+        broadcastState();
     }
 
-    // --- SESSION SHARING LOGIC (URL HASH) ---
-    function updateUrlHash() {
-        const boardState = Array.from(document.querySelectorAll('.square')).map(sq => sq.textContent || '_').join('');
-        const gyState = Array.from(document.querySelectorAll('.graveyard-piece')).map(el => el.textContent).join('');
-        const stateObj = { b: boardState, g: gyState };
-        window.location.hash = encodeURIComponent(JSON.stringify(stateObj));
-    }
-
-    function loadStateFromHash() {
-        if (!window.location.hash) return false;
-        try {
-            const hashData = decodeURIComponent(window.location.hash.substring(1));
-            const stateObj = JSON.parse(hashData);
-            
-            buildEmptyBoard();
-            if (stateObj.b && stateObj.b.length === 64) {
-                const squares = document.querySelectorAll('.square');
-                for (let i = 0; i < 64; i++) {
-                    squares[i].textContent = stateObj.b[i] === '_' ? '' : stateObj.b[i];
-                }
-            }
-            
-            document.getElementById('graveyard').innerHTML = '';
-            if (stateObj.g) {
-                for (let char of stateObj.g) {
-                    appendToGraveyardDOM(char);
-                }
-            }
-            return true;
-        } catch (e) {
-            console.error("Failed to load session from URL", e);
-            return false;
-        }
-    }
-
-    function shareSession() {
-        updateUrlHash();
-        navigator.clipboard.writeText(window.location.href).then(() => {
-            const toast = document.getElementById('toast');
-            toast.style.display = 'block';
-            setTimeout(() => { toast.style.display = 'none'; }, 2000);
-        });
-    }
-
-    // Initialization
-    if (!loadStateFromHash()) {
-        resetBoard();
-    }
+    // Initialize local board on load
+    buildEmptyBoard();
+    resetBoard();
     history = []; 
 </script>
 </body>
