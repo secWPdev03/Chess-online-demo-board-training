@@ -6,7 +6,7 @@
         :root { --light: #f0d9b5; --dark: #b58863; --board-size: 85vw; --square-size: calc(var(--board-size) / 8); }
         body { display: flex; flex-direction: column; align-items: center; font-family: sans-serif; padding-top: 10px; }
         .controls { margin-bottom: 10px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
-        .buttons { display: flex; gap: 10px; }
+        .buttons { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
         .piece-selector { display: flex; gap: 5px; margin-bottom: 5px; }
         .selector-btn { cursor: pointer; font-size: 24px; padding: 5px; border: 1px solid #999; }
         .board { display: grid; grid-template-columns: repeat(8, 1fr); width: var(--board-size); height: var(--board-size); border: 0.5vw solid #333; }
@@ -20,6 +20,7 @@
         button { padding: 10px 15px; cursor: pointer; font-size: 14px; }
         .flipped { transform: rotate(180deg); }
         .flipped .square { transform: rotate(180deg); }
+        #toast { position: fixed; bottom: 20px; background: #333; color: #fff; padding: 10px 20px; border-radius: 5px; display: none; font-size: 14px; }
     </style>
 </head>
 <body>
@@ -41,6 +42,7 @@
         <button onclick="resetBoard()">Reset</button>
         <button onclick="clearBoard()">Clear</button>
         <button onclick="flipBoard()">Flip</button>
+        <button onclick="shareSession()" style="background-color: #4CAF50; color: white; font-weight: bold;">Share Session</button>
     </div>
 </div>
 
@@ -48,6 +50,8 @@
 
 <h3>Park</h3>
 <div class="graveyard" id="graveyard"></div>
+
+<div id="toast">Link copied to clipboard!</div>
 
 <script>
     let selectedCell = null;
@@ -59,7 +63,7 @@
 
     function saveState() {
         const boardState = Array.from(document.querySelectorAll('.square')).map(sq => sq.textContent);
-        const graveyardState = document.getElementById('graveyard').innerHTML;
+        const graveyardState = Array.from(document.querySelectorAll('.graveyard-piece')).map(el => el.textContent);
         history.push({ board: boardState, graveyard: graveyardState });
     }
 
@@ -68,7 +72,10 @@
         const state = history.pop();
         const squares = document.querySelectorAll('.square');
         state.board.forEach((piece, i) => squares[i].textContent = piece);
-        document.getElementById('graveyard').innerHTML = state.graveyard;
+        
+        const gy = document.getElementById('graveyard');
+        gy.innerHTML = '';
+        state.graveyard.forEach(piece => appendToGraveyardDOM(piece));
         clearState();
     }
 
@@ -86,6 +93,7 @@
             saveState();
             square.textContent = placingPiece;
             placingPiece = null;
+            updateUrlHash();
             return;
         }
 
@@ -95,6 +103,7 @@
                 addToGraveyard(square.textContent);
                 square.textContent = '';
                 clearState();
+                updateUrlHash();
             }
             lastClick = 0; return;
         }
@@ -107,11 +116,8 @@
             square.textContent = selectedPiece;
             if (selectedCell) selectedCell.textContent = '';
             
-            const row = parseInt(square.dataset.row);
-            if (selectedPiece === '♙' && row === 0) square.textContent = '♕';
-            if (selectedPiece === '♟' && row === 7) square.textContent = '♛';
-            
             clearState();
+            updateUrlHash();
         } else if (square.textContent) {
             selectedPiece = square.textContent;
             selectedCell = square;
@@ -148,7 +154,7 @@
                 case 'bishop': show = Math.abs(dr) === Math.abs(dc) && dr !== 0; break;
                 case 'queen': show = (Math.abs(dr) === Math.abs(dc) || dr === 0 || dc === 0) && (dr !== 0 || dc !== 0); break;
                 case 'knight': show = (Math.abs(dr) === 2 && Math.abs(dc) === 1) || (Math.abs(dr) === 1 && Math.abs(dc) === 2); break;
-                case 'king': show = Math.abs(dr) <= 1 && Math.abs(dc) <= 1 && (dr !== 0 || dc !== 0); break;
+                case 'king': show = Math.abs(dr) <= 1 && Math.abs(dc) <= 1 && (dr !== 0 || dr !== 0); break;
                 case 'pawn':
                     let dir = isWhite ? -1 : 1;
                     if (tr === r + dir && tc === c && !sq.textContent) show = true;
@@ -166,7 +172,7 @@
         selectedCell = null;
     }
 
-    function addToGraveyard(piece) {
+    function appendToGraveyardDOM(piece) {
         const div = document.createElement('div');
         div.className = 'graveyard-piece';
         div.textContent = piece;
@@ -174,8 +180,13 @@
             e.stopPropagation(); 
             saveState();
             selectedPiece = piece; selectedCell = null; div.remove(); 
+            updateUrlHash();
         };
         document.getElementById('graveyard').appendChild(div);
+    }
+
+    function addToGraveyard(piece) {
+        appendToGraveyardDOM(piece);
     }
 
     function resetBoard() {
@@ -188,20 +199,65 @@
         });
         document.getElementById('graveyard').innerHTML = '';
         clearState();
+        updateUrlHash();
     }
 
     function clearBoard() {
         saveState();
         document.querySelectorAll('.square').forEach(sq => { if (sq.textContent) { addToGraveyard(sq.textContent); sq.textContent = ''; }});
         clearState();
+        updateUrlHash();
     }
 
-    resetBoard();
-    history = []; // Reset history after initial load
+    // --- SESSION SHARING LOGIC (URL HASH) ---
+    function updateUrlHash() {
+        const boardState = Array.from(document.querySelectorAll('.square')).map(sq => sq.textContent || '_').join('');
+        const gyState = Array.from(document.querySelectorAll('.graveyard-piece')).map(el => el.textContent).join('');
+        const stateObj = { b: boardState, g: gyState };
+        window.location.hash = encodeURIComponent(JSON.stringify(stateObj));
+    }
+
+    function loadStateFromHash() {
+        if (!window.location.hash) return false;
+        try {
+            const hashData = decodeURIComponent(window.location.hash.substring(1));
+            const stateObj = JSON.parse(hashData);
+            
+            buildEmptyBoard();
+            if (stateObj.b && stateObj.b.length === 64) {
+                const squares = document.querySelectorAll('.square');
+                for (let i = 0; i < 64; i++) {
+                    squares[i].textContent = stateObj.b[i] === '_' ? '' : stateObj.b[i];
+                }
+            }
+            
+            document.getElementById('graveyard').innerHTML = '';
+            if (stateObj.g) {
+                for (let char of stateObj.g) {
+                    appendToGraveyardDOM(char);
+                }
+            }
+            return true;
+        } catch (e) {
+            console.error("Failed to load session from URL", e);
+            return false;
+        }
+    }
+
+    function shareSession() {
+        updateUrlHash();
+        navigator.clipboard.writeText(window.location.href).then(() => {
+            const toast = document.getElementById('toast');
+            toast.style.display = 'block';
+            setTimeout(() => { toast.style.display = 'none'; }, 2000);
+        });
+    }
+
+    // Initialization
+    if (!loadStateFromHash()) {
+        resetBoard();
+    }
+    history = []; 
 </script>
 </body>
 </html>
-
-
-
-
